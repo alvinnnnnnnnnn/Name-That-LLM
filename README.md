@@ -4,8 +4,7 @@ My work on the Kaggle competition [Name That LLM](https://www.kaggle.com/competi
 
 - **Task:** 18-class text classification (authorship attribution)
 - **Metric:** balanced accuracy (every model counts equally)
-- **Key difficulty:** test prompts are unseen, so topic words don't help; the model has to learn writing *style*
-- **Deadline:** 13 Jan 2027
+- **Key difficulty:** test prompts are unseen, so topic words don't help; the model has to learn writing style
 
 ## Table of contents
 
@@ -18,6 +17,7 @@ My work on the Kaggle competition [Name That LLM](https://www.kaggle.com/competi
   - [Results with official train data only](#results-with-official-train-data-only)
   - [Results after adding external data](#results-after-adding-external-data-nlm_pool_v5)
 - [Part 2: Encoder model (two-stage ModernBERT)](#part-2-encoder-model-two-stage-modernbert)
+- [Part 3: Decoder LLM (two-stage Qwen3-8B with QLoRA)](#part-3-decoder-llm-two-stage-qwen3-8b-with-qlora)
 
 ## Project files
 
@@ -27,7 +27,8 @@ My work on the Kaggle competition [Name That LLM](https://www.kaggle.com/competi
 | `eda.ipynb` | eda notebook: EDA, charts |
 | `data/nlm-matched-clean/nlm_pool_v5.parquet` | external passages from Dhruv Tibarewal's public Kaggle dataset [nlm-matched-clean](https://www.kaggle.com/datasets/dhruvtibarewal/nlm-matched-clean) |
 | `part1.ipynb`| part 1 notebook: model training (N-gram features + linear classifiers), C tuning with Optuna, training with external data |
-| `part2.ipynb` | part 2 notebook: two-stage ModernBERT (stage 1 on the external pool, stage 2 on the official passages with 5-fold GroupKFold) |
+| `part2.ipynb` | part 2 notebook: two-stage ModernBERT (stage 1 on the external pool, stage 2 on the official passages), training runs on kaggle |
+| `part3.ipynb` | part 3 notebook: cleaning the external pool for Qwen, then two-stage fine tuning with QLoRA (stage 1 on the external pool, stage 2 on the official passages), training runs on kaggle |
 
 150 prompts, each answered by all 18 models (150 passages per model; `claude-fable-5` has 149).
 
@@ -240,50 +241,65 @@ Part 1 counts characters and words. An encoder model reads the whole passage, so
 No train prompt matched a pool prompt above 0.58; the five highest matches were 0.44–0.49. Pool prompts score a bit higher than other train prompts because there are thousands of them on similar topics. Caveat: most pool prompts are small (median 3 passages, a quarter have 1), which makes this check less sensitive for them. A passage-level check pointed the same way (median closest-pool similarity 0.17, below the 0.23 median for two passages on the same prompt).
 
 #### Stage 2: fine-tuning on the official passages
-
-- **Validation:** 5-fold GroupKFold on `prompt_id` (the same folds as Part 1). Each fold starts again from the stage-1 weights and trains on the other 4 folds.
 - **Submission:** trains on all 2,699 official passages (learning rate 1e-5, 10 epochs), then predicts `test.csv`.
 
-#### Cross-validation results
-
-The only completed 5-fold run so far used the earlier stage 1 (early stopping on `train.csv`) and different stage-2 settings (learning rate 2e-5, 4 epochs). **Out-of-fold balanced accuracy: 0.453** (folds 0.441–0.469). Local CV with the submitted settings hasn't been run yet.
-
-#### ModernBERT vs TF-IDF, per model
-
-Recall per model, ModernBERT (the 0.453 run) against TF-IDF + LR with `nlm_pool_v5` (0.462), sorted by the difference:
-
-| Model | TF-IDF + pool | ModernBERT | Difference |
-|---|---|---|---|
-| `claude-opus-5` | 0.52 | 0.69 | +0.17 |
-| `gpt-5.5` | 0.38 | 0.54 | +0.16 |
-| `kimi-k3` | 0.32 | 0.46 | +0.14 |
-| `gemini-3.7-flash` | 0.26 | 0.39 | +0.13 |
-| `gpt-6-astra` | 0.57 | 0.67 | +0.10 |
-| `claude-opus-4-8` | 0.31 | 0.38 | +0.07 |
-| `qwen3.8-max` | 0.54 | 0.57 | +0.03 |
-| `gemini-3.1-pro-preview` | 0.71 | 0.73 | +0.02 |
-| `glm-5.3` | 0.20 | 0.19 | −0.01 |
-| `gpt-5.6-sol` | 0.38 | 0.34 | −0.04 |
-| `glm-5.3-flash` | 0.31 | 0.26 | −0.05 |
-| `claude-fable-5` | 0.27 | 0.18 | −0.09 |
-| `claude-opus-4-6` | 0.65 | 0.54 | −0.11 |
-| `claude-sonnet-5` | 0.60 | 0.49 | −0.11 |
-| `gpt-5.6-luna` | 0.55 | 0.43 | −0.12 |
-| `gpt-5.6-terra` | 0.42 | 0.29 | −0.13 |
-| `gemini-3.6-flash` | 0.68 | 0.53 | −0.15 |
-| `gemini-3.8-flash` | 0.65 | 0.47 | −0.18 |
-
-- **The two models are good at different things.** ModernBERT is better on `gpt-5.5`, `kimi-k3`, `gemini-3.7-flash` and `gpt-6-astra`. TF-IDF is better on the Gemini flash twins, the GPT-5.6 twins and most Claude models, where single words and punctuation habits are the main clue.
-- **`claude-opus-5` is a catch-all again** in ModernBERT (recall 0.69), as it was for TF-IDF on official data only.
-- **The GLMs and `claude-fable-5` stay at the bottom** in both models.
-- Because the strengths differ, blending the two models' probabilities is likely to beat either one alone.
-
 #### Part 2 score on test data
+- **Kaggle test score: 0.468**
 
-**Kaggle test score: 0.468**,
+### Part 3: Decoder LLM (two-stage Qwen3-8B with QLoRA)
 
-#### Next steps
+ModernBERT has about 150M parameters. A decoder LLM such as Qwen3-8B is about 50 times larger and was trained on far more text, so it may pick up finer differences in style. The top public notebooks all use LoRA-tuned Qwen and Llama models. The plan is the same two stages as Part 2: first the external pool, then the official passages.
 
-1. Run local 5-fold CV with the submitted settings (learning rate 1e-5, 10 epochs, new stage 1), and check which epoch scores best.
-2. Blend ModernBERT and TF-IDF probabilities, with the weight chosen on out-of-fold predictions.
-3. Try Sinkhorn balancing and prompt-group assignment (each model answers each prompt once) on the blended probabilities.
+#### Model and setup
+
+- **Model:** `Qwen/Qwen3-8B` loaded with `AutoModelForSequenceClassification`, which replaces the next-word head with an 18-class `score` head. The head reads the hidden state of the last real token, because Qwen reads left to right and only that token has seen the whole passage.
+- **Cut to 24 of 36 layers:** the config is edited with `AutoConfig` before loading (`num_hidden_layers = 24`), so layers 25–36 are never loaded. This saves about a third of the compute; Dhruv Tibarewal's top public notebook also uses 24 layers.
+- **QLoRA:** the frozen weights are stored in 4-bit (NF4) and computed in fp16, because an 8B model in fp16 doesn't leave enough room on a 15 GB T4. Only small LoRA adapters (rank 16, alpha 32, dropout 0.05) on all 7 projection matrices are trained, plus the `score` head in full: about 29M trainable weights, roughly 0.5% of the model.
+- **Input:** passages cut at 384 tokens. Padding is added per batch rather than up front, and batches group passages of similar length, so little time is spent on padding.
+- **Hardware:** one Kaggle T4 (fp16), with gradient checkpointing to save memory.
+- **Kaggle notebooks:** [stage 1](https://www.kaggle.com/code/alvinwongster/ntllm-alvinwongster-qwen3-8b-stage1) runs in its own notebook (internet on). [stage 2](https://www.kaggle.com/code/alvinwongster/ntllm-alvinwongster-qwen3-8b-stage2) runs in the submission notebook (internet off), so the Qwen3-8B base model is attached from Kaggle Models and `bitsandbytes` / `peft` are installed from a wheels dataset.
+
+#### Stage 1 data: cleaning the external pool
+
+Part 2 trained on the whole pool. Qwen is much slower per passage, so stage 1 uses a cleaned, balanced sample instead:
+
+1. **Fix placeholder prompt keys.** 2,470 rows have no real prompt key: `''` for Dhruv's own generations (`own_gen`, 1,223 rows) and `dhruvtibarewal:` with nothing after the colon (1,247 rows from his earlier pool). Left as they are, each placeholder counts as one giant prompt. Each row instead takes the key of its most similar passage that has a key (content-word TF-IDF, cosine ≥ 0.3), or gets its own key if nothing is that similar: 2,262 matched, 208 got their own key. Two passages written for the same prompt typically score about 0.3, and matches checked by eye at 0.30–0.45 were clearly the same prompt. Most `own_gen` rows turned out to be second answers to prompts already in the pool.
+2. **Keep 40–250 words**, the test set's range.
+3. **One answer per model per prompt.** Where a model answered the same prompt twice, keep the row with the higher `w_host` weight (Dhruv weights `own_gen` 2.0 and other sources 1.0), then a row with a real prompt key over a borrowed one. 89,501 rows remain.
+4. **Hold-out:** 142 prompts (15% of the 946 prompts answered by all 18 models), giving 2,556 passages, exactly one per model per prompt. There are fewer complete prompts than in Part 2 (1,069) because the length filter and duplicate removal took some answers away.
+5. **Training sample:** 2,000 random passages per model from the rest, 36,000 in total, so every model has equal weight.
+
+#### Stage 1: training on the cleaned pool
+
+- **Training:** 
+  - Learning rate 1e-4 (LoRA needs a higher rate than full fine-tuning) 
+  - Cosine schedule
+  - Effective batch 32 (4 × 8 gradient accumulation)
+  - 2 epochs. 
+  
+  Balanced accuracy on the hold-out is checked 5 times; training stops after 2 checks without improvement, and the best checkpoint is kept.
+- **Why 24 layers and 2 epochs:** a first run on all 36 layers for 1 epoch took 6 h 42 min and was still improving at the last check. Cutting to 24 layers makes each epoch about a third faster, so 2 epochs (estimated ~9 h) fit inside Kaggle's 12-hour limit.
+- **Reading the logs:** in this transformers version the logged training loss is multiplied by the gradient accumulation steps. Divide it by 8 to compare it with the validation loss.
+- **Hold-out balanced accuracy:** 0.498 with 24 layers and 2 epochs, against 0.475 for the first run (36 layers, 1 epoch) on the same 142 hold-out prompts.
+
+#### Stage 2: fine-tuning on the official passages
+
+- **Model:** the same 24-layer base, loaded in 4-bit exactly as in stage 1, with the stage-1 adapter on top. Stage 2 keeps training the same LoRA weights and head rather than adding new ones.
+- **Training:** 
+  - All 2,699 official passages
+  - Learning rate 5e-5, cosine schedule
+  - Effective batch 16
+  - 2 epochs
+- **Output:** `submission.parquet`, plus the 18 test probabilities per passage (`qwen_test_probs.parquet`) for blending with the other models later.
+
+#### Part 3 score on test data
+- **Kaggle test score: 0.541**
+
+| Model | Kaggle test score |
+|---|---|
+| TF-IDF + LR (official data only) | 0.35 |
+| TF-IDF + LR + `nlm_pool_v5` | 0.429 |
+| ModernBERT, two stages | 0.468 |
+| Qwen3-8B QLoRA, two stages | **0.541** |
+
+- **The biggest single gain so far:** +0.073 over ModernBERT.
