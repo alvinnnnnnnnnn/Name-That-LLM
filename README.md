@@ -15,9 +15,10 @@ My work on the Kaggle competition [Name That LLM](https://www.kaggle.com/competi
   - [3. Overused words (best clue for some twins)](#3-overused-words-best-clue-for-some-twins)
 - [Part 1: N-gram features + linear classifiers](#part-1-n-gram-features--linear-classifiers)
   - [Results with official train data only](#results-with-official-train-data-only)
-  - [Results after adding external data](#results-after-adding-external-data-nlm_pool_v5)
+  - [Results after adding external data](#results-after-adding-external-data)
 - [Part 2: Encoder model (two-stage ModernBERT)](#part-2-encoder-model-two-stage-modernbert)
 - [Part 3: Decoder LLM (two-stage Qwen3-8B with QLoRA)](#part-3-decoder-llm-two-stage-qwen3-8b-with-qlora)
+- [Comparing the three parts (out-of-fold)](#comparing-the-three-parts-out-of-fold)
 
 ## Project files
 
@@ -295,11 +296,54 @@ Part 2 trained on the whole pool. Qwen is much slower per passage, so stage 1 us
 #### Part 3 score on test data
 - **Kaggle test score: 0.541**
 
-| Model | Kaggle test score |
-|---|---|
-| TF-IDF + LR (official data only) | 0.35 |
-| TF-IDF + LR + `nlm_pool_v5` | 0.429 |
-| ModernBERT, two stages | 0.468 |
-| Qwen3-8B QLoRA, two stages | **0.541** |
+### Comparing the three parts (out-of-fold)
 
-- **The biggest single gain so far:** +0.073 over ModernBERT.
+The Kaggle score is one number per approach. This section shows which of the 18 models each part recognises best.
+
+**Kaggle notebooks:** [TF-IDF](https://www.kaggle.com/code/alvinwongster/ntllm-alvinwongster-oof-tfidf), [ModernBERT, Qwen and the comparison](https://www.kaggle.com/code/alvinwongster/ntllm-alvinwongster-oof-comparison)
+
+**How the recall per model is calculated:**
+
+1. The 2,699 official passages are split into 5 folds with GroupKFold on `prompt_id`, the same folds for all three parts.
+2. For each fold, each part trains on the other 4 folds and predicts the held-out one. TF-IDF also trains on the full external pool. ModernBERT and Qwen restart from their stage-1 weights every fold, with the same stage-2 settings as their submissions.
+3. After 5 folds, every passage has one prediction, made by a classifier that did not train on any official passage from its prompt. The predicted model is the one with the highest probability.
+4. Recall for a model is the share of its own passages (about 150) that were predicted correctly. For example, 0.83 for `gpt-6-astra` means 83% of its passages were recognised.
+5. Balanced accuracy is the average of the 18 recalls.
+
+Recall per model, sorted by Part 3 ("Best" is the part with the highest recall; an exact tie goes to the earlier part):
+
+| Model | Part 1: TF-IDF + pool | Part 2: ModernBERT | Part 3: Qwen3-8B | Best |
+|---|---|---|---|---|
+| `gpt-6-astra` | 0.57 | 0.73 | 0.83 | Part 3 |
+| `claude-opus-5` | 0.50 | 0.79 | 0.81 | Part 3 |
+| `gemini-3.1-pro-preview` | 0.73 | 0.75 | 0.81 | Part 3 |
+| `claude-opus-4-6` | 0.62 | 0.59 | 0.74 | Part 3 |
+| `qwen3.8-max` | 0.56 | 0.54 | 0.74 | Part 3 |
+| `claude-sonnet-5` | 0.58 | 0.54 | 0.63 | Part 3 |
+| `claude-opus-4-8` | 0.33 | 0.41 | 0.62 | Part 3 |
+| `gemini-3.8-flash` | 0.67 | 0.43 | 0.61 | Part 1 |
+| `gemini-3.6-flash` | 0.67 | 0.57 | 0.56 | Part 1 |
+| `gpt-5.6-luna` | 0.55 | 0.49 | 0.55 | Part 1 |
+| `gpt-5.5` | 0.40 | 0.53 | 0.51 | Part 2 |
+| `kimi-k3` | 0.33 | 0.43 | 0.46 | Part 3 |
+| `gpt-5.6-terra` | 0.46 | 0.36 | 0.43 | Part 1 |
+| `gpt-5.6-sol` | 0.36 | 0.36 | 0.40 | Part 3 |
+| `gemini-3.7-flash` | 0.25 | 0.44 | 0.39 | Part 2 |
+| `glm-5.3-flash` | 0.29 | 0.26 | 0.35 | Part 3 |
+| `claude-fable-5` | 0.28 | 0.24 | 0.34 | Part 3 |
+| `glm-5.3` | 0.21 | 0.21 | 0.24 | Part 3 |
+| **Balanced accuracy** | 0.463 | 0.482 | **0.556** | Part 3 |
+
+- **Qwen is best overall and on 12 of 18 models.** Its clearest leads over the next-best part are `claude-opus-4-8` (+0.21) and `qwen3.8-max` (+0.18).
+- **TF-IDF is still best on 4 models:** `gemini-3.6-flash`, `gemini-3.8-flash`, `gpt-5.6-terra` and `gpt-5.6-luna` (level with Qwen at two decimals). ModernBERT leads on `gemini-3.7-flash` and `gpt-5.5`. The parts have different strengths, so blending them is worth testing.
+- **The hardest models are hard for all three:** `glm-5.3`, `claude-fable-5` and `glm-5.3-flash` never get above 0.35.
+- **Small gaps may be noise:** with about 150 passages per model, each recall has a standard error of up to 0.04.
+
+**Out-of-fold vs Kaggle test score:** the ranking is the same on both.
+
+| Approach | Out-of-fold | Kaggle test |
+|---|---|---|
+| TF-IDF + LR (official data only) | 0.346 | 0.35 |
+| TF-IDF + LR + `nlm_pool_v5` | 0.463 | 0.429 |
+| ModernBERT, two stages | 0.482 | 0.468 |
+| Qwen3-8B QLoRA, two stages | **0.556** | **0.541** |
